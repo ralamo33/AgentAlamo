@@ -1,3 +1,4 @@
+use crate::refs::ModuleInfo;
 use crate::symbols::Symbol;
 use std::collections::{BTreeMap, HashSet};
 
@@ -5,6 +6,7 @@ use std::collections::{BTreeMap, HashSet};
 pub struct FileEntry {
     pub symbols: Vec<Symbol>,
     pub parse_errors: usize,
+    pub module: ModuleInfo,
 }
 
 #[derive(Debug, Default)]
@@ -58,6 +60,7 @@ impl Dir {
         prefix: &str,
         depth: usize,
         expanded: &HashSet<String>,
+        closed: &HashSet<String>,
         keep: Keep,
         out: &mut Vec<TreeRow>,
     ) {
@@ -68,7 +71,11 @@ impl Dir {
             if keep.is_some() && file_count == 0 {
                 continue;
             }
-            let open = keep.is_some() || expanded.contains(&path);
+            let open = if keep.is_some() {
+                !closed.contains(&path)
+            } else {
+                expanded.contains(&path)
+            };
             out.push(TreeRow {
                 path: path.clone(),
                 name: name.clone(),
@@ -79,7 +86,7 @@ impl Dir {
                 file_count,
             });
             if open {
-                dir.rows(&path, depth + 1, expanded, keep, out);
+                dir.rows(&path, depth + 1, expanded, closed, keep, out);
             }
         }
         for (name, entry) in &self.files {
@@ -96,6 +103,15 @@ impl Dir {
                 parent: parent.clone(),
                 file_count: 0,
             });
+        }
+    }
+
+    fn files<'a>(&'a self, prefix: &str, out: &mut Vec<(String, &'a FileEntry)>) {
+        for (name, dir) in &self.dirs {
+            dir.files(&join(prefix, name), out);
+        }
+        for (name, entry) in &self.files {
+            out.push((join(prefix, name), entry));
         }
     }
 
@@ -129,9 +145,15 @@ impl Tree {
         dir.files.get(file)
     }
 
-    pub fn rows(&self, expanded: &HashSet<String>, keep: Keep) -> Vec<TreeRow> {
+    pub fn rows(&self, expanded: &HashSet<String>, closed: &HashSet<String>, keep: Keep) -> Vec<TreeRow> {
         let mut out = Vec::new();
-        self.root.rows("", 0, expanded, keep, &mut out);
+        self.root.rows("", 0, expanded, closed, keep, &mut out);
+        out
+    }
+
+    pub fn files(&self) -> Vec<(String, &FileEntry)> {
+        let mut out = Vec::new();
+        self.root.files("", &mut out);
         out
     }
 
@@ -172,7 +194,7 @@ mod tests {
         expanded.insert("src".to_string());
         expanded.insert("src/a".to_string());
         let paths: Vec<_> = tree()
-            .rows(&expanded, None)
+            .rows(&expanded, &HashSet::new(), None)
             .into_iter()
             .map(|r| r.path)
             .collect();
@@ -193,7 +215,7 @@ mod tests {
 
     #[test]
     fn collapsed_hides_children_and_counts_files() {
-        let rows = tree().rows(&HashSet::new(), None);
+        let rows = tree().rows(&HashSet::new(), &HashSet::new(), None);
         assert_eq!(rows.len(), 4);
         let src = rows.iter().find(|r| r.path == "src").unwrap();
         assert_eq!(src.file_count, 3);

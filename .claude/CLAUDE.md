@@ -16,3 +16,4 @@ Dotfiles and Claude Code config repo. Most of the interesting files here are git
 - `CLAUDE-global.md` (root) — symlinked to `~/.claude/CLAUDE.md` by `setup.sh`; global instructions for every project. Repo-specific rules belong in this file instead.
 - `scripts-local/`, `scripts-global/` — shell functions sourced from `shell-config/zshrc`.
 - `skills-local/`, `skills-global/` — symlinked into `~/.claude/skills/` by `install.sh`.
+- `tools/zellij-symbols/` — Rust/WASM Zellij plugin: the custom file explorer with a symbol tree (spec in `FileExplorer.md`). Tree state is in `src/state.rs`, row building in `src/tree.rs`. Import-based usage counts live in `src/refs.rs`; Python (`.py`) extraction is in `src/python.rs` (rustpython-parser). Build and test with rustup's cargo (`PATH="$(dirname $(rustup which cargo)):$PATH"`), since the Homebrew `cargo` has no wasm32-wasip1 target; run tests with `--target <host triple>`.

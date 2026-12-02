@@ -1,8 +1,9 @@
 use oxc_allocator::Allocator;
+use crate::refs::{namespace_uses, Import, ImportName, ModuleInfo, ReExport, ReExportKind};
 use oxc_ast::ast::{
     Class, ClassElement, Comment, Declaration, ExportDefaultDeclarationKind, Expression, Function,
-    MethodDefinitionKind, Statement, TSAccessibility, TSInterfaceDeclaration, TSSignature,
-    TSTypeAnnotation,
+    ImportDeclarationSpecifier, MethodDefinitionKind, Statement, TSAccessibility,
+    TSInterfaceDeclaration, TSSignature, TSType, TSTypeAnnotation,
 };
 use oxc_parser::Parser;
 use oxc_span::{GetSpan, SourceType, Span};
@@ -18,16 +19,19 @@ pub enum SymbolKind {
     Const,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MemberKind {
+    #[default]
     Method,
     Field,
     Index,
+    Variant,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Member {
     pub kind: MemberKind,
+    pub access: &'static str,
     pub name: String,
     pub signature: String,
     pub line: usize,
@@ -44,6 +48,7 @@ pub struct Symbol {
     pub name: String,
     pub line: usize,
     pub is_default: bool,
+    pub exported: bool,
     pub is_async: bool,
     pub signature: String,
     pub extends: Option<String>,
@@ -55,6 +60,7 @@ pub struct Symbol {
 #[derive(Debug, Default)]
 pub struct Extraction {
     pub symbols: Vec<Symbol>,
+    pub module: ModuleInfo,
     pub parse_errors: usize,
 }
 
@@ -123,6 +129,7 @@ impl Ctx<'_> {
             name: name.to_string(),
             line: self.line(start),
             is_default,
+            exported: false,
             is_async: false,
             signature: String::new(),
             extends: None,
@@ -155,35 +162,45 @@ impl Ctx<'_> {
             .map(|i| self.text(i.span).to_string())
             .collect();
         for element in &c.body.body {
-            let ClassElement::MethodDefinition(m) = element else {
-                continue;
-            };
-            let hidden = matches!(
-                m.accessibility,
-                Some(TSAccessibility::Private | TSAccessibility::Protected)
-            );
-            if hidden
-                || m.key.is_private_identifier()
-                || m.kind == MethodDefinitionKind::Constructor
-            {
-                continue;
+            match element {
+                ClassElement::MethodDefinition(m) => {
+                    let prefix = match m.kind {
+                        MethodDefinitionKind::Get => "get ",
+                        MethodDefinitionKind::Set => "set ",
+                        _ => "",
+                    };
+                    s.members.push(Member {
+                        kind: MemberKind::Method,
+                        access: access(m.accessibility),
+                        name: format!("{prefix}{}", self.text(m.key.span())),
+                        signature: self.function_signature(&m.value),
+                        line: self.line(m.span.start),
+                        is_async: m.value.r#async,
+                        is_static: m.r#static,
+                        optional: m.optional,
+                        doc: self.doc(m.span.start),
+                        ..Default::default()
+                    });
+                }
+                ClassElement::PropertyDefinition(p) => {
+                    s.members.push(Member {
+                        kind: MemberKind::Field,
+                        access: access(p.accessibility),
+                        name: self.text(p.key.span()).to_string(),
+                        signature: p
+                            .type_annotation
+                            .as_ref()
+                            .map_or(String::new(), |t| self.annotation(t)),
+                        line: self.line(p.span.start),
+                        is_static: p.r#static,
+                        optional: p.optional,
+                        readonly: p.readonly,
+                        doc: self.doc(p.span.start),
+                        ..Default::default()
+                    });
+                }
+                _ => {}
             }
-            let prefix = match m.kind {
-                MethodDefinitionKind::Get => "get ",
-                MethodDefinitionKind::Set => "set ",
-                _ => "",
-            };
-            s.members.push(Member {
-                kind: MemberKind::Method,
-                name: format!("{prefix}{}", self.text(m.key.span())),
-                signature: self.function_signature(&m.value),
-                line: self.line(m.span.start),
-                is_async: m.value.r#async,
-                is_static: m.r#static,
-                optional: m.optional,
-                readonly: false,
-                doc: self.doc(m.span.start),
-            });
         }
         s
     }
@@ -194,7 +211,13 @@ impl Ctx<'_> {
             let parts: Vec<_> = i.extends.iter().map(|e| self.text(e.span)).collect();
             s.extends = Some(parts.join(", "));
         }
-        for signature in &i.body.body {
+        s.members = self.signature_members(&i.body.body);
+        s
+    }
+
+    fn signature_members(&self, signatures: &[TSSignature]) -> Vec<Member> {
+        let mut members = Vec::new();
+        for signature in signatures {
             let member = match signature {
                 TSSignature::TSPropertySignature(p) => Member {
                     kind: MemberKind::Field,
@@ -209,6 +232,7 @@ impl Ctx<'_> {
                     optional: p.optional,
                     readonly: p.readonly,
                     doc: self.doc(p.span.start),
+                    ..Default::default()
                 },
                 TSSignature::TSMethodSignature(m) => Member {
                     kind: MemberKind::Method,
@@ -224,6 +248,7 @@ impl Ctx<'_> {
                     optional: m.optional,
                     readonly: false,
                     doc: self.doc(m.span.start),
+                    ..Default::default()
                 },
                 TSSignature::TSIndexSignature(x) => Member {
                     kind: MemberKind::Index,
@@ -235,12 +260,34 @@ impl Ctx<'_> {
                     optional: false,
                     readonly: x.readonly,
                     doc: self.doc(x.span.start),
+                    ..Default::default()
                 },
-                _ => continue,
+                TSSignature::TSCallSignatureDeclaration(c) => Member {
+                    name: String::new(),
+                    signature: self.signature(
+                        c.type_parameters.as_ref().map(|t| t.span),
+                        c.params.span,
+                        c.return_type.as_ref().map(|r| r.span),
+                    ),
+                    line: self.line(c.span.start),
+                    doc: self.doc(c.span.start),
+                    ..Default::default()
+                },
+                TSSignature::TSConstructSignatureDeclaration(c) => Member {
+                    name: "new".to_string(),
+                    signature: self.signature(
+                        c.type_parameters.as_ref().map(|t| t.span),
+                        c.params.span,
+                        c.return_type.as_ref().map(|r| r.span),
+                    ),
+                    line: self.line(c.span.start),
+                    doc: self.doc(c.span.start),
+                    ..Default::default()
+                },
             };
-            s.members.push(member);
+            members.push(member);
         }
-        s
+        members
     }
 
     fn declaration(&self, declaration: &Declaration, start: u32, out: &mut Vec<Symbol>) {
@@ -255,10 +302,51 @@ impl Ctx<'_> {
             }
             Declaration::TSInterfaceDeclaration(i) => out.push(self.interface(i, start, false)),
             Declaration::TSTypeAliasDeclaration(t) => {
-                out.push(self.symbol(SymbolKind::Type, &t.id.name, start, false))
+                let mut s = self.symbol(SymbolKind::Type, &t.id.name, start, false);
+                let parts: Vec<&TSType> = match &t.type_annotation {
+                    TSType::TSIntersectionType(i) => i.types.iter().collect(),
+                    other => vec![other],
+                };
+                let mut shown = Vec::new();
+                for part in parts {
+                    if let TSType::TSTypeLiteral(lit) = part {
+                        s.members.extend(self.signature_members(&lit.members));
+                        shown.push("{…}".to_string());
+                    } else {
+                        shown.push(
+                            self.text(part.span())
+                                .split_whitespace()
+                                .collect::<Vec<_>>()
+                                .join(" "),
+                        );
+                    }
+                }
+                if shown != ["{…}"] {
+                    let joined = shown.join(" & ");
+                    s.signature = if joined.chars().count() > 80 {
+                        format!("{}…", joined.chars().take(79).collect::<String>())
+                    } else {
+                        joined
+                    };
+                }
+                out.push(s)
             }
             Declaration::TSEnumDeclaration(e) => {
-                out.push(self.symbol(SymbolKind::Enum, &e.id.name, start, false))
+                let mut s = self.symbol(SymbolKind::Enum, &e.id.name, start, false);
+                for m in &e.body.members {
+                    s.members.push(Member {
+                        kind: MemberKind::Variant,
+                        name: self.text(m.id.span()).to_string(),
+                        signature: m
+                            .initializer
+                            .as_ref()
+                            .map_or(String::new(), |i| self.text(i.span()).to_string()),
+                        line: self.line(m.span.start),
+                        doc: self.doc(m.span.start),
+                        ..Default::default()
+                    });
+                }
+                out.push(s)
             }
             Declaration::VariableDeclaration(v) => {
                 for d in &v.declarations {
@@ -335,6 +423,9 @@ impl Ctx<'_> {
 }
 
 pub fn extract(source: &str, path: &str) -> Extraction {
+    if path.ends_with(".py") {
+        return crate::python::extract(source, path);
+    }
     let allocator = Allocator::default();
     let source_type = SourceType::from_path(Path::new(path)).unwrap_or_default();
     let parsed = Parser::new(&allocator, source, source_type).parse();
@@ -346,20 +437,92 @@ pub fn extract(source: &str, path: &str) -> Extraction {
         line_starts,
     };
     let mut symbols = Vec::new();
+    let mut module = ModuleInfo::default();
+    let mut export_list: Vec<(String, String)> = Vec::new();
     for statement in &parsed.program.body {
         match statement {
             Statement::ExportDeclaration(e) => {
-                ctx.declaration(&e.declaration, e.span.start, &mut symbols)
+                let before = symbols.len();
+                ctx.declaration(&e.declaration, e.span.start, &mut symbols);
+                for s in &mut symbols[before..] {
+                    s.exported = true;
+                }
             }
             Statement::ExportDefaultDeclaration(e) => {
-                symbols.extend(ctx.default_export(&e.declaration, e.span.start))
+                if let Some(mut s) = ctx.default_export(&e.declaration, e.span.start) {
+                    s.exported = true;
+                    symbols.push(s);
+                }
             }
-            _ => {}
+            Statement::ExportNamedDeclaration(e) => {
+                for spec in &e.specifiers {
+                    export_list.push((spec.local.name().to_string(), spec.exported.name().to_string()));
+                }
+            }
+            Statement::ExportFromDeclaration(e) => {
+                for spec in &e.specifiers {
+                    module.reexports.push(ReExport {
+                        source: e.source.value.as_str().unwrap_or_default().to_string(),
+                        kind: ReExportKind::Named {
+                            imported: spec.local.name().to_string(),
+                            exported: spec.exported.name().to_string(),
+                        },
+                    });
+                }
+            }
+            Statement::ExportAllDeclaration(e) => {
+                if e.exported.is_none() {
+                    module.reexports.push(ReExport {
+                        source: e.source.value.as_str().unwrap_or_default().to_string(),
+                        kind: ReExportKind::All,
+                    });
+                }
+            }
+            Statement::ImportDeclaration(i) => {
+                for spec in i.specifiers.iter().flatten() {
+                    let name = match spec {
+                        ImportDeclarationSpecifier::ImportSpecifier(s) => {
+                            ImportName::Named(s.imported.name().to_string())
+                        }
+                        ImportDeclarationSpecifier::ImportDefaultSpecifier(_) => ImportName::Default,
+                        ImportDeclarationSpecifier::ImportNamespaceSpecifier(s) => {
+                            let used = namespace_uses(source, &s.local.name);
+                            ImportName::Namespace(used)
+                        }
+                    };
+                    module.imports.push(Import {
+                        source: i.source.value.as_str().unwrap_or_default().to_string(),
+                        name,
+                    });
+                }
+            }
+            other => {
+                if let Some(d) = other.as_declaration() {
+                    ctx.declaration(d, d.span().start, &mut symbols);
+                }
+            }
+        }
+    }
+    for (local, exported) in export_list {
+        if let Some(symbol) = symbols.iter_mut().find(|s| s.name == local) {
+            symbol.exported = true;
+        }
+        if local != exported {
+            module.aliases.push((exported, local));
         }
     }
     Extraction {
         symbols,
+        module,
         parse_errors: parsed.diagnostics.len(),
+    }
+}
+
+fn access(accessibility: Option<TSAccessibility>) -> &'static str {
+    match accessibility {
+        Some(TSAccessibility::Private) => "private ",
+        Some(TSAccessibility::Protected) => "protected ",
+        _ => "",
     }
 }
 
@@ -372,7 +535,7 @@ mod tests {
     }
 
     #[test]
-    fn class_public_methods_only() {
+    fn class_members_include_private_and_properties() {
         let src = r#"import x from "y";
 
 /** A service.
@@ -401,14 +564,61 @@ export abstract class Svc<T> extends Base<T> implements A, B<string> {
         assert_eq!(c.extends.as_deref(), Some("Base<T>"));
         assert_eq!(c.implements, vec!["A", "B<string>"]);
         let m: Vec<_> = c.members.iter().map(|m| m.name.as_str()).collect();
-        assert_eq!(m, vec!["run", "make", "open", "get size", "todo"]);
-        let run = &c.members[0];
+        assert_eq!(
+            m,
+            vec![
+                "#hidden", "constructor", "run", "make", "secret", "guarded", "open", "#priv",
+                "get size", "todo"
+            ]
+        );
+        assert_eq!(c.members[0].kind, MemberKind::Field);
+        assert_eq!(c.members[4].access, "private ");
+        assert_eq!(c.members[5].access, "protected ");
+        let run = &c.members[2];
         assert!(run.is_async && !run.is_static);
         assert_eq!(run.signature, "<U>(a: string, b?: number): Promise<U>");
         assert_eq!(run.doc.as_deref(), Some("Does a thing."));
         assert_eq!(run.line, 9);
-        assert!(c.members[1].is_static);
-        assert_eq!(c.members[1].signature, "(): Svc<any>");
+        assert!(c.members[3].is_static);
+        assert_eq!(c.members[3].signature, "(): Svc<any>");
+    }
+
+    #[test]
+    fn type_alias_object_members() {
+        let src = "export type P = { id: string; name?: string; go(a: number): void };\nexport type U = string | number;\n";
+        let out = extract(src, "a.ts");
+        assert_eq!(out.symbols[0].kind, SymbolKind::Type);
+        assert_eq!(out.symbols[0].members.len(), 3);
+        assert!(out.symbols[0].members[1].optional);
+        assert!(out.symbols[1].members.is_empty());
+    }
+
+    #[test]
+    fn enum_members_and_type_shapes() {
+        let src = r#"export enum Color { Red, Blue = "b", Green = 1 + 2 }
+export interface Callable { (x: number): string; new (x: string): Callable; name: string }
+export type U = "a" | "b" | Other<string>;
+export type F = (a: number) => void;
+export type I = Base & { id: string } & Other;
+export type O = { id: string };
+"#;
+        let out = extract(src, "a.ts");
+        let color = &out.symbols[0];
+        assert_eq!(color.members.len(), 3);
+        assert_eq!(color.members[0].kind, MemberKind::Variant);
+        assert_eq!(color.members[1].signature, "\"b\"");
+        assert_eq!(color.members[2].signature, "1 + 2");
+        let callable = &out.symbols[1];
+        assert_eq!(callable.members[0].name, "");
+        assert_eq!(callable.members[0].signature, "(x: number): string");
+        assert_eq!(callable.members[1].name, "new");
+        assert_eq!(callable.members[1].signature, "(x: string): Callable");
+        assert_eq!(out.symbols[2].signature, "\"a\" | \"b\" | Other<string>");
+        assert_eq!(out.symbols[3].signature, "(a: number) => void");
+        assert_eq!(out.symbols[4].signature, "Base & {…} & Other");
+        assert_eq!(out.symbols[4].members.len(), 1);
+        assert_eq!(out.symbols[5].signature, "");
+        assert_eq!(out.symbols[5].members.len(), 1);
     }
 
     #[test]
@@ -470,8 +680,12 @@ export { internal };
                 ("Id", SymbolKind::Type),
                 ("Color", SymbolKind::Enum),
                 ("Flag", SymbolKind::Enum),
+                ("internal", SymbolKind::Const),
+                ("notExported", SymbolKind::Function),
             ]
         );
+        let exported: Vec<_> = out.symbols.iter().map(|s| s.exported).collect();
+        assert_eq!(exported[8..], [true, true, false]);
         assert!(out.symbols[0].is_async);
         assert_eq!(out.symbols[0].signature, "(a: string): Promise<void>");
         assert!(!out.symbols[1].is_async);
@@ -505,9 +719,10 @@ export { internal };
         assert_eq!(i.symbols[0].members.len(), 1);
 
         let id = extract("const x = 1;\nexport default x;", "a.ts");
-        assert_eq!(id.symbols[0].kind, SymbolKind::Const);
-        assert_eq!(id.symbols[0].signature, "= x");
-        assert_eq!(id.symbols[0].line, 2);
+        assert_eq!(id.symbols[1].kind, SymbolKind::Const);
+        assert_eq!(id.symbols[1].signature, "= x");
+        assert_eq!(id.symbols[1].line, 2);
+        assert!(!id.symbols[0].exported && id.symbols[1].exported);
 
         let obj = extract("export default { a: 1 };", "a.ts");
         assert_eq!(obj.symbols[0].name, "default");
@@ -527,8 +742,9 @@ export { internal };
     fn jsdoc_must_be_adjacent() {
         let src = "/** Detached. */\n\nconst x = 1;\nexport const y = 2;\n/** Doc. @param a */\nexport function f() {}\n/**\n * @internal\n */\nexport function g() {}\n";
         let out = extract(src, "a.ts");
-        assert_eq!(out.symbols[0].doc, None);
-        assert_eq!(out.symbols[1].doc.as_deref(), Some("Doc. @param a"));
-        assert_eq!(out.symbols[2].doc, None);
+        assert_eq!(out.symbols[0].doc.as_deref(), Some("Detached."));
+        assert_eq!(out.symbols[1].doc, None);
+        assert_eq!(out.symbols[2].doc.as_deref(), Some("Doc. @param a"));
+        assert_eq!(out.symbols[3].doc, None);
     }
 }

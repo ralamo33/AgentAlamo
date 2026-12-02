@@ -1,3 +1,5 @@
+mod python;
+mod refs;
 mod scan;
 mod state;
 mod symbols;
@@ -102,6 +104,8 @@ fn key_action(key: &KeyWithModifier) -> Option<Action> {
         BareKey::Tab => Some(Action::Tab),
         BareKey::Char('e') => Some(Action::ExpandAll),
         BareKey::Char('c') => Some(Action::CollapseAll),
+        BareKey::Char('a') => Some(Action::ToggleAll),
+        BareKey::Char('r') => Some(Action::Refs),
         BareKey::Char('o') => Some(Action::Open),
         BareKey::Char('/') => Some(Action::StartFilter),
         BareKey::Char('f') => Some(Action::StartPathFilter),
@@ -225,6 +229,12 @@ impl ZellijPlugin for State {
                 &[("type", "query"), ("⌫", "delete"), ("↑↓", "move through results")],
                 &[("⏎", "accept"), ("esc", "clear search")],
             )
+        } else if e.refs_view.is_some() {
+            (
+                " IMPORTED BY ",
+                &[("↑↓", "move")],
+                &[("r", "back to symbols"), ("←", "back to symbols")],
+            )
         } else if e.focus == Focus::Tree {
             (
                 " FOLDERS ",
@@ -238,6 +248,7 @@ impl ZellijPlugin for State {
                 &[
                     ("e", "expand all"),
                     ("c", "collapse all"),
+                    ("a", "all / exported only"),
                     ("tab", "symbols pane"),
                     ("/", "search symbols"),
                     ("f", "search files"),
@@ -252,9 +263,11 @@ impl ZellijPlugin for State {
                     ("→", "expand"),
                     ("⏎", "fold / open at line"),
                     ("o", "open at line in helix"),
+                    ("r", "imported by"),
                 ],
                 &[
                     ("←", "back to folders"),
+                    ("a", "all / exported only"),
                     ("e", "expand all"),
                     ("c", "collapse all"),
                     ("tab", "folders pane"),
@@ -343,14 +356,25 @@ impl ZellijPlugin for State {
         } else {
             let errors = e.tree.file(&selected.path).map_or(0, |f| f.parse_errors);
             let detail = e.detail_rows();
-            let mut head: Vec<Seg> = vec![
-                (color(Role::Accent), true, format!(" {}", selected.path)),
-                (
-                    color(Role::Count),
-                    false,
-                    format!("  {} symbols", detail.iter().filter(|r| !r.is_member).count()),
-                ),
-            ];
+            let mut head: Vec<Seg> = if let Some((_, symbol, _)) = &e.refs_view {
+                vec![
+                    (color(Role::Accent), true, format!(" {symbol}")),
+                    (color(Role::Count), false, format!("  imported by {} files", detail.len())),
+                ]
+            } else {
+                vec![
+                    (color(Role::Accent), true, format!(" {}", selected.path)),
+                    (
+                        color(Role::Count),
+                        false,
+                        format!(
+                            "  {} {}",
+                            detail.iter().filter(|r| !r.is_member).count(),
+                            if e.show_all { "symbols (all)" } else { "exported" }
+                        ),
+                    ),
+                ]
+            };
             if errors > 0 {
                 head.push((color(Role::Warn), false, format!("  {errors} parse errors")));
             }

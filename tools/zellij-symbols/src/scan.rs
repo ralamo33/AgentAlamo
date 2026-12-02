@@ -1,4 +1,5 @@
 use crate::symbols::extract;
+use ignore::gitignore::Gitignore;
 use crate::tree::{FileEntry, Tree};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -6,12 +7,17 @@ use std::time::{Duration, Instant};
 const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
 
 pub fn skip_dir(name: &str) -> bool {
-    name.starts_with('.') || matches!(name, "__tests__" | "migrations" | "node_modules")
+    name.starts_with('.') || matches!(name, "__tests__" | "migrations" | "node_modules" | "__pycache__" | "venv" | "site-packages")
 }
 
 pub fn is_source_file(name: &str) -> bool {
     let ts = name.ends_with(".ts") || name.ends_with(".tsx");
-    ts && !name.ends_with(".d.ts") && !name.contains(".test.") && !name.contains(".spec.")
+    let ts = ts && !name.ends_with(".d.ts") && !name.contains(".test.") && !name.contains(".spec.");
+    let py = name.ends_with(".py")
+        && !name.starts_with("test_")
+        && !name.ends_with("_test.py")
+        && name != "conftest.py";
+    ts || py
 }
 
 pub struct Scanner {
@@ -21,6 +27,7 @@ pub struct Scanner {
     pub files_parsed: usize,
     pub files_seen: usize,
     pub unreadable: usize,
+    ignores: Vec<(String, Gitignore)>,
 }
 
 impl Scanner {
@@ -32,6 +39,7 @@ impl Scanner {
             files_parsed: 0,
             files_seen: 0,
             unreadable: 0,
+            ignores: Vec::new(),
         }
     }
 
@@ -55,6 +63,10 @@ impl Scanner {
             self.unreadable += 1;
             return;
         };
+        let (gitignore, _) = Gitignore::new(self.root.join(rel).join(".gitignore"));
+        if !gitignore.is_empty() {
+            self.ignores.push((rel.to_string(), gitignore));
+        }
         let mut dirs = Vec::new();
         let mut files = Vec::new();
         for entry in entries.flatten() {
@@ -67,9 +79,14 @@ impl Scanner {
             } else {
                 format!("{rel}/{name}")
             };
-            if kind.is_dir() && !skip_dir(&name) {
+            let wanted = (kind.is_dir() && !skip_dir(&name))
+                || (kind.is_file() && is_source_file(&name));
+            if !wanted || self.ignored(&child, kind.is_dir()) {
+                continue;
+            }
+            if kind.is_dir() {
                 dirs.push(child);
-            } else if kind.is_file() && is_source_file(&name) {
+            } else {
                 files.push(child);
             }
         }
@@ -78,6 +95,22 @@ impl Scanner {
         self.files_seen += files.len();
         self.pending_dirs.extend(dirs);
         self.pending_files.extend(files);
+    }
+
+    fn ignored(&self, child: &str, is_dir: bool) -> bool {
+        let absolute = self.root.join(child);
+        for (dir, gitignore) in self.ignores.iter().rev() {
+            let inside = dir.is_empty() || child.starts_with(&format!("{dir}/"));
+            if !inside {
+                continue;
+            }
+            match gitignore.matched(&absolute, is_dir) {
+                ignore::Match::Ignore(_) => return true,
+                ignore::Match::Whitelist(_) => return false,
+                ignore::Match::None => {}
+            }
+        }
+        false
     }
 
     fn parse(&mut self, rel: &str, tree: &mut Tree) {
@@ -99,6 +132,7 @@ impl Scanner {
             FileEntry {
                 symbols: extraction.symbols,
                 parse_errors: extraction.parse_errors,
+                module: extraction.module,
             },
         );
     }
@@ -132,6 +166,12 @@ mod tests {
             ("node_modules/pkg/i.ts", "export const n = 1;"),
             ("empty/only.d.ts", "export const n = 1;"),
             ("migrations/m.ts", "export const m = 1;"),
+            (".gitignore", "dist/\n*.gen.ts\n/src/skipme.ts\n"),
+            ("dist/out.ts", "export const o = 1;"),
+            ("src/a.gen.ts", "export const g = 1;"),
+            ("src/skipme.ts", "export const s = 1;"),
+            ("src/nested/.gitignore", "local.ts\n"),
+            ("src/nested/local.ts", "export const l = 1;"),
         ] {
             let full = root.join(p);
             fs::create_dir_all(full.parent().unwrap()).unwrap();

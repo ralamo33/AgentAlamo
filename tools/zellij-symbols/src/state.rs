@@ -1,3 +1,4 @@
+use crate::refs::{self, Uses};
 use crate::scan::Scanner;
 use crate::symbols::{MemberKind, Symbol, SymbolKind};
 use crate::theme::{Role, Span};
@@ -22,6 +23,8 @@ pub enum Action {
     Tab,
     ExpandAll,
     CollapseAll,
+    ToggleAll,
+    Refs,
     Open,
     StartFilter,
     StartPathFilter,
@@ -55,6 +58,11 @@ pub struct Explorer {
     pub tree: Tree,
     pub expanded: HashSet<String>,
     pub collapsed: HashSet<String>,
+    pub filter_closed: HashSet<String>,
+    pub show_all: bool,
+    pub uses: Uses,
+    pub uses_ready: bool,
+    pub refs_view: Option<(String, String, usize)>,
     pub selected_path: Option<String>,
     pub detail_cursor: usize,
     pub focus: Focus,
@@ -86,33 +94,47 @@ fn symbol_hit(symbol: &Symbol, needle: &str) -> bool {
     hit(&symbol.name, needle) || symbol.members.iter().any(|m| hit(&m.name, needle))
 }
 
-pub fn file_hit(path: &str, entry: &FileEntry, needle: &str, path_only: bool) -> bool {
+pub fn file_hit(path: &str, entry: &FileEntry, needle: &str, path_only: bool, show_all: bool) -> bool {
     needle.is_empty()
         || hit(path, needle)
-        || (!path_only && entry.symbols.iter().any(|s| symbol_hit(s, needle)))
+        || (!path_only
+            && entry
+                .symbols
+                .iter()
+                .any(|s| (show_all || s.exported) && symbol_hit(s, needle)))
 }
 
-fn symbol_row(path: &str, symbol: &Symbol, collapsed: &HashSet<String>) -> DetailRow {
+fn symbol_row(
+    path: &str,
+    symbol: &Symbol,
+    collapsed: &HashSet<String>,
+    uses: Option<usize>,
+) -> DetailRow {
     let key = format!("{path}#{}", symbol.name);
-    let collapsible = matches!(symbol.kind, SymbolKind::Class | SymbolKind::Interface);
+    let collapsible = matches!(symbol.kind, SymbolKind::Class | SymbolKind::Interface)
+        || (matches!(symbol.kind, SymbolKind::Type | SymbolKind::Enum) && !symbol.members.is_empty());
     let is_collapsed = collapsible && collapsed.contains(&key);
+    let local = if symbol.exported { "" } else { "local " };
     let default = if symbol.is_default && symbol.name != "default" {
-        "default "
+        format!("{local}default ")
     } else {
-        ""
+        local.to_string()
     };
     let asyncp = if symbol.is_async { "async " } else { "" };
     let mut spans: Vec<Span> = Vec::new();
     match symbol.kind {
-        SymbolKind::Class | SymbolKind::Interface => {
-            let word = if symbol.kind == SymbolKind::Class {
-                "class"
-            } else {
-                "interface"
+        SymbolKind::Class | SymbolKind::Interface | SymbolKind::Type | SymbolKind::Enum
+            if collapsible =>
+        {
+            let word = match symbol.kind {
+                SymbolKind::Class => "class",
+                SymbolKind::Interface => "interface",
+                SymbolKind::Enum => "enum",
+                _ => "type",
             };
             let marker = if is_collapsed { "▸ " } else { "▾ " };
             spans.push((Role::Punct, marker.into()));
-            spans.push((Role::Modifier, default.into()));
+            spans.push((Role::Modifier, default.clone()));
             spans.push((Role::Keyword, format!("{word} ")));
             spans.push((Role::TypeName, symbol.name.clone()));
             if let Some(extends) = &symbol.extends {
@@ -123,6 +145,10 @@ fn symbol_row(path: &str, symbol: &Symbol, collapsed: &HashSet<String>) -> Detai
                 spans.push((Role::Keyword, " implements ".into()));
                 spans.push((Role::TypeName, symbol.implements.join(", ")));
             }
+            if !symbol.signature.is_empty() {
+                spans.push((Role::Punct, " = ".into()));
+                spans.push((Role::Sig, symbol.signature.clone()));
+            }
             spans.push((Role::Count, format!(" ({})", symbol.members.len())));
         }
         SymbolKind::Function => {
@@ -131,18 +157,23 @@ fn symbol_row(path: &str, symbol: &Symbol, collapsed: &HashSet<String>) -> Detai
             spans.push((Role::Fn, symbol.name.clone()));
             spans.push((Role::Sig, symbol.signature.clone()));
         }
+        SymbolKind::Class | SymbolKind::Interface => {}
         SymbolKind::Type | SymbolKind::Enum => {
             let word = if symbol.kind == SymbolKind::Type {
                 "type "
             } else {
                 "enum "
             };
-            spans.push((Role::Modifier, default.into()));
+            spans.push((Role::Modifier, default.clone()));
             spans.push((Role::Keyword, word.into()));
             spans.push((Role::TypeName, symbol.name.clone()));
+            if !symbol.signature.is_empty() {
+                spans.push((Role::Punct, " = ".into()));
+                spans.push((Role::Sig, symbol.signature.clone()));
+            }
         }
         SymbolKind::Const => {
-            spans.push((Role::Modifier, default.into()));
+            spans.push((Role::Modifier, default.clone()));
             spans.push((Role::Keyword, "const ".into()));
             spans.push((Role::Const, symbol.name.clone()));
             if symbol.signature.starts_with('=') {
@@ -152,6 +183,10 @@ fn symbol_row(path: &str, symbol: &Symbol, collapsed: &HashSet<String>) -> Detai
                 spans.push((Role::Sig, symbol.signature.clone()));
             }
         }
+    }
+    if let Some(count) = uses {
+        let noun = if count == 1 { "file" } else { "files" };
+        spans.push((Role::Count, format!("  {count} {noun}")));
     }
     let (text, spans) = finish(spans, symbol.line, &symbol.doc);
     DetailRow {
@@ -173,6 +208,11 @@ impl Explorer {
             tree: Tree::default(),
             expanded: HashSet::new(),
             collapsed: HashSet::new(),
+            filter_closed: HashSet::new(),
+            show_all: false,
+            uses: Uses::new(),
+            uses_ready: false,
+            refs_view: None,
             selected_path: None,
             detail_cursor: 0,
             focus: Focus::Tree,
@@ -202,6 +242,8 @@ impl Explorer {
             self.expanded.extend(self.tree.dir_paths());
         }
         if scanner.is_done() {
+            self.uses = refs::build(&self.tree, &self.root);
+            self.uses_ready = true;
             self.scan_elapsed = self.scan_started.map(|s| s.elapsed());
             return false;
         }
@@ -219,10 +261,10 @@ impl Explorer {
     pub fn rows(&self) -> Vec<TreeRow> {
         let needle = self.needle();
         if needle.is_empty() {
-            return self.tree.rows(&self.expanded, None);
+            return self.tree.rows(&self.expanded, &self.filter_closed, None);
         }
-        let keep = |path: &str, entry: &FileEntry| file_hit(path, entry, &needle, self.path_only);
-        self.tree.rows(&self.expanded, Some(&keep))
+        let keep = |path: &str, entry: &FileEntry| file_hit(path, entry, &needle, self.path_only, self.show_all);
+        self.tree.rows(&self.expanded, &self.filter_closed, Some(&keep))
     }
 
     pub fn selected_index(&self, rows: &[TreeRow]) -> usize {
@@ -239,6 +281,25 @@ impl Explorer {
     }
 
     pub fn detail_rows(&self) -> Vec<DetailRow> {
+        if let Some((file, symbol, _)) = &self.refs_view {
+            return self
+                .uses
+                .get(file)
+                .and_then(|m| m.get(symbol))
+                .into_iter()
+                .flatten()
+                .map(|path| DetailRow {
+                    depth: 0,
+                    text: path.clone(),
+                    spans: vec![(Role::Accent, path.clone())],
+                    line: 1,
+                    symbol_key: format!("{file}#{symbol}"),
+                    is_member: false,
+                    collapsible: false,
+                    collapsed: false,
+                })
+                .collect();
+        }
         let Some(row) = self.selected_row().filter(|r| !r.is_dir) else {
             return Vec::new();
         };
@@ -249,11 +310,20 @@ impl Explorer {
         let path_hit = hit(&row.path, &needle);
         let mut out = Vec::new();
         for symbol in &entry.symbols {
+            if !symbol.exported && !self.show_all {
+                continue;
+            }
             let name_hit = path_hit || hit(&symbol.name, &needle);
             if !name_hit && !symbol_hit(symbol, &needle) {
                 continue;
             }
-            let head = symbol_row(&row.path, symbol, &self.collapsed);
+            let uses = (self.uses_ready && symbol.exported).then(|| {
+                self.uses
+                    .get(&row.path)
+                    .and_then(|m| m.get(&symbol.name))
+                    .map_or(0, Vec::len)
+            });
+            let head = symbol_row(&row.path, symbol, &self.collapsed, uses);
             let show_members = head.collapsible && !head.collapsed;
             let key = head.symbol_key.clone();
             out.push(head);
@@ -268,15 +338,24 @@ impl Explorer {
                 let asyncp = if member.is_async { "async " } else { "" };
                 let ro = if member.readonly { "readonly " } else { "" };
                 let opt = if member.optional { "?" } else { "" };
-                let mut spans: Vec<Span> = vec![(Role::Modifier, format!("{stat}{asyncp}"))];
+                let access = member.access;
+                let mut spans: Vec<Span> =
+                    vec![(Role::Modifier, format!("{access}{stat}{asyncp}"))];
                 match member.kind {
                     MemberKind::Method => {
                         spans.push((Role::Fn, member.name.clone()));
                         spans.push((Role::Punct, opt.into()));
                         spans.push((Role::Sig, member.signature.clone()));
                     }
+                    MemberKind::Variant => {
+                        spans.push((Role::Field, member.name.clone()));
+                        if !member.signature.is_empty() {
+                            spans.push((Role::Punct, " = ".into()));
+                            spans.push((Role::Sig, member.signature.clone()));
+                        }
+                    }
                     MemberKind::Field | MemberKind::Index => {
-                        spans[0] = (Role::Modifier, ro.into());
+                        spans[0] = (Role::Modifier, format!("{access}{stat}{ro}"));
                         spans.push((Role::Field, member.name.clone()));
                         if member.kind == MemberKind::Field {
                             spans.push((Role::Punct, opt.into()));
@@ -304,6 +383,7 @@ impl Explorer {
     fn reselect(&mut self) {
         let rows = self.rows();
         self.detail_cursor = 0;
+        self.refs_view = None;
         let kept = self
             .selected_path
             .as_ref()
@@ -319,6 +399,7 @@ impl Explorer {
                 let path_only = action == Action::StartPathFilter;
                 if self.filter.is_empty() || self.path_only != path_only {
                     self.filter.clear();
+                    self.filter_closed.clear();
                     self.reselect();
                 }
                 self.path_only = path_only;
@@ -326,15 +407,19 @@ impl Explorer {
             }
             Action::FilterChar(c) => {
                 self.filter.push(c);
+                self.filter_closed.clear();
                 self.reselect();
             }
             Action::FilterBackspace => {
                 self.filter.pop();
+                self.filter_closed.clear();
                 self.reselect();
             }
             Action::FilterAccept => self.filtering = false,
             Action::FilterCancel => {
+                self.refs_view = None;
                 self.filter.clear();
+                self.filter_closed.clear();
                 self.filtering = false;
                 self.path_only = false;
                 if let Some(path) = &self.selected_path {
@@ -364,7 +449,13 @@ impl Explorer {
         if self.apply_filter(action) {
             return;
         }
+        if action == Action::ToggleAll {
+            self.show_all = !self.show_all;
+            self.reselect();
+            return;
+        }
         if action == Action::Tab {
+            self.refs_view = None;
             self.focus = match self.focus {
                 Focus::Tree => Focus::Detail,
                 Focus::Detail => Focus::Tree,
@@ -380,8 +471,23 @@ impl Explorer {
     fn select(&mut self, path: String) {
         if self.selected_path.as_ref() != Some(&path) {
             self.detail_cursor = 0;
+            self.refs_view = None;
         }
         self.selected_path = Some(path);
+    }
+
+    fn set_open(&mut self, path: &str, open: bool) {
+        if self.filter.is_empty() {
+            if open {
+                self.expanded.insert(path.to_string());
+            } else {
+                self.expanded.remove(path);
+            }
+        } else if open {
+            self.filter_closed.remove(path);
+        } else {
+            self.filter_closed.insert(path.to_string());
+        }
     }
 
     fn apply_tree(&mut self, action: Action) {
@@ -403,7 +509,7 @@ impl Explorer {
                 if !row.is_dir {
                     self.focus = Focus::Detail;
                 } else if !row.expanded {
-                    self.expanded.insert(row.path.clone());
+                    self.set_open(&row.path, true);
                 } else if action == Action::Right {
                     if let Some(child) = rows
                         .get(index + 1)
@@ -412,12 +518,12 @@ impl Explorer {
                         self.select(child.path.clone());
                     }
                 } else {
-                    self.expanded.remove(&row.path);
+                    self.set_open(&row.path, false);
                 }
             }
             Action::Left => {
-                if row.is_dir && row.expanded && self.filter.is_empty() {
-                    self.expanded.remove(&row.path);
+                if row.is_dir && row.expanded {
+                    self.set_open(&row.path, false);
                 } else if let Some(parent) = row.parent.clone() {
                     self.select(parent);
                 }
@@ -439,6 +545,20 @@ impl Explorer {
 
     fn apply_detail(&mut self, action: Action) {
         let rows = self.detail_rows();
+        if let Some((_, _, back)) = self.refs_view.clone() {
+            match action {
+                Action::Up => self.detail_cursor = self.detail_cursor.saturating_sub(1),
+                Action::Down => {
+                    self.detail_cursor = (self.detail_cursor + 1).min(rows.len().saturating_sub(1))
+                }
+                Action::Refs | Action::Left => {
+                    self.refs_view = None;
+                    self.detail_cursor = back;
+                }
+                _ => {}
+            }
+            return;
+        }
         if rows.is_empty() {
             if matches!(action, Action::Left) {
                 self.focus = Focus::Tree;
@@ -458,6 +578,18 @@ impl Explorer {
                 self.collapsed.remove(&row.symbol_key);
             }
             Action::Open => self.open_selected(row.line),
+            Action::Refs => {
+                let exported = row.symbol_key.rsplit_once('#').filter(|(file, name)| {
+                    self.uses_ready
+                        && self.tree.file(file).is_some_and(|f| {
+                            f.symbols.iter().any(|s| s.exported && s.name == *name)
+                        })
+                });
+                if let Some((file, name)) = exported {
+                    self.refs_view = Some((file.to_string(), name.to_string(), cursor));
+                    self.detail_cursor = 0;
+                }
+            }
             Action::Enter => {
                 if !row.collapsible {
                     self.open_selected(row.line);
@@ -507,6 +639,7 @@ mod tests {
             FileEntry {
                 symbols: svc.symbols,
                 parse_errors: 0,
+                module: svc.module,
             },
         );
         e.tree.insert("src/deep/x.ts", FileEntry::default());
@@ -662,5 +795,65 @@ mod tests {
         e.scanner = Some(crate::scan::Scanner::new(PathBuf::from("/nowhere")));
         e.scan_step(Duration::from_millis(1));
         assert!(e.expanded.contains("late/inner"));
+    }
+
+    fn with_files(files: &[(&str, &str)]) -> Explorer {
+        let mut e = Explorer::new(PathBuf::from("/nowhere"));
+        for (path, source) in files {
+            let x = extract(source, path);
+            e.tree.insert(
+                path,
+                FileEntry {
+                    symbols: x.symbols,
+                    parse_errors: 0,
+                    module: x.module,
+                },
+            );
+        }
+        e.uses = refs::build(&e.tree, &e.root);
+        e.uses_ready = true;
+        e
+    }
+
+    #[test]
+    fn exported_only_by_default_with_toggle() {
+        let mut e = with_files(&[("a.ts", "const hidden = 1;\nexport const shown = 2;")]);
+        e.selected_path = Some("a.ts".into());
+        assert_eq!(e.detail_rows().len(), 1);
+        e.apply(Action::ToggleAll);
+        let rows = e.detail_rows();
+        assert_eq!(rows.len(), 2);
+        assert!(rows[0].text.contains("local const hidden"));
+        e.apply(Action::ToggleAll);
+        assert_eq!(e.detail_rows().len(), 1);
+    }
+
+    #[test]
+    fn refs_view_lists_importing_files() {
+        let mut e = with_files(&[
+            ("a.ts", "export const a = 1;\nexport const unused = 2;"),
+            ("b.ts", "import { a } from './a';"),
+            ("c.ts", "import { a } from './a';"),
+        ]);
+        e.selected_path = Some("a.ts".into());
+        e.focus = Focus::Detail;
+        let rows = e.detail_rows();
+        assert!(rows[0].text.contains("const a  2 files"));
+        assert!(rows[1].text.contains("0 files"));
+        e.apply(Action::Down);
+        e.apply(Action::Up);
+        e.apply(Action::Refs);
+        let rows = e.detail_rows();
+        assert_eq!(
+            rows.iter().map(|r| r.text.as_str()).collect::<Vec<_>>(),
+            vec!["b.ts", "c.ts"]
+        );
+        e.apply(Action::Down);
+        assert_eq!(e.detail_cursor, 1);
+        e.apply(Action::Enter);
+        assert_eq!(e.pending_open, None);
+        e.apply(Action::Refs);
+        assert!(e.refs_view.is_none());
+        assert!(e.detail_rows()[0].text.contains("const a"));
     }
 }
