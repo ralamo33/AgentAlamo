@@ -15,7 +15,7 @@ description: Publish completed work as a PR. Use when the user says "publish", "
 
 4. **Assess complexity.** If the diff touches too many unrelated concerns or would be hard to review as one PR, tell the user you recommend splitting and wait for their response. If they agree, use the `pr-splitter` skill. For Nightingale (CLINOPS) work, treat ~200 meaningful lines (excluding tests and generated code) as the threshold, and confirm the PR has exactly one ticket; if it has none, propose one with the `nightingale-ticket` skill before creating the PR.
 
-5. **Create PR.** Use the `pr-description` skill to generate the title and body, then `gh pr create`.
+5. **Create or update the PR.** First check whether one already exists for the branch: `gh pr list --head <branch> --state all`. The user may have opened it from their own terminal, often with an auto-generated title. If it exists, edit it with `gh pr edit` instead of creating a second one, and keep any body text the user wrote. Otherwise use the `pr-description` skill to generate the title and body, then `gh pr create`. For demo videos or screenshots, attach them with `--attach` (see `pr-description`).
 
 6. **Monitor CI.** After the PR is created, poll CI status every 30 seconds using `gh pr checks <pr-number> --watch` or `gh pr checks <pr-number>`. Keep polling until all checks complete or fail.
    - **Fixable failures** (lint errors, type errors, test failures in files you touched): fix the code, commit, and push. Then resume polling.

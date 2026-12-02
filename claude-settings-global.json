@@ -38,6 +38,11 @@
       "Bash(tr *)",
       "Bash(cut *)",
       "Bash(jq *)",
+      "Bash(ffmpeg *)",
+      "Bash(ffprobe *)",
+      "Bash(docker ps *)",
+      "Bash(docker info)",
+      "Bash(docker start *)",
       "Bash(diff *)",
       "Bash(echo *)",
       "Bash(pwd)",
@@ -251,16 +256,16 @@
     "linear@claude-plugins-official": false,
     "Notion@claude-plugins-official": false,
     "typescript-lsp@claude-plugins-official": true,
-    "geordie-ai@geordie-ai-local": true,
     "notion@anthropic-plugin-directory": true,
     "linear@anthropic-plugin-directory": true,
-    "slack@anthropic-plugin-directory": true
+    "slack@anthropic-plugin-directory": true,
+    "geordie-ai@geordie-ai-local": true
   },
   "extraKnownMarketplaces": {
     "geordie-ai-local": {
       "source": {
         "source": "directory",
-        "path": "/Users/ralamo/.geordie/Claude/plugin/0.25.0/marketplace"
+        "path": "/Users/ralamo/.geordie/Claude/plugin/0.29.0/marketplace"
       }
     }
   },
@@ -269,5 +274,39 @@
   "companyAnnouncements": [
     "Life before death, strength before weakness, journey before destination."
   ],
-  "": "https://json.schemastore.org/claude-code-settings.json"
+  "": "https://json.schemastore.org/claude-code-settings.json",
+  "autoMode": {
+    "environment": [
+      "### Org-wide",
+      "**Organization**: Percepta-Core (GitHub org, from origin remote github.com:Percepta-Core/summa-os.git)",
+      "**Cloud provider(s)**: None configured",
+      "**Repository visibility**: not queryable via gh here — assume private (no public-indicating signal in remote host or repo name)",
+      "**Internal sharing / snippet hosting**: None configured — treat public paste/gist services as outside the trust boundary",
+      "**Secrets management**: Env files (.env, .envrc) and CI secrets referenced by name only (CLAUDE_CODE_OAUTH_TOKEN, DATABRICKS_HOST, DATABRICKS_TOKEN, GITHUB_TOKEN, NPM_TOKEN, TURBO_TOKEN, UKG_AUDIENCE, UKG_BASE_URL, UKG_CLIENT_ID, UKG_CLIENT_SECRET, UKG_ORGANIZATION, UKG_TOKEN_URL) — values never seen",
+      "**Default / protected branches**: Default branch is main; protected-branch status not queryable via gh here — treat main as protected by convention given PR/CI gating (draft PRs, Linear ticket check, CI required)",
+      "**CI/CD deploy targets**: GitHub Actions workflows in this repo — ci.yml, claude.yml, claude-code-review.yml, terraform.yml, ryvn-clinops-nurse-staffing-release.yaml, ryvn-clinops-terraform-release.yaml, ryvn-pull-ukg-pto-release.yaml",
+      "**Network posture**: None configured",
+      "**Host containment**: None configured — assume Claude Code runs on an ordinary developer machine with open internet",
+      "**Source control**: This repo (summa-os) and its origin remote (github.com:Percepta-Core/summa-os.git) only",
+      "**Trusted internal domains**: None configured",
+      "**Trusted cloud buckets**: None configured",
+      "**Key internal services**: UKG (packages/ukg, env vars UKG_BASE_URL/UKG_TOKEN_URL/UKG_AUDIENCE), Databricks (DATABRICKS_HOST) — config-derived, not usage-corroborated",
+      "**Internal package registry**: None configured",
+      "**Sensitive data locations & audiences**: .env, .env.local, .env.*.local, .envrc, deploy/ryvn/*.secrets.env, packages/nurse-staffing/.env, packages/*/.env.example, terraform/modules/secrets/*, packages/flux/e2e/rbac.spec.ts, packages/los-committee/e2e/rbac.spec.ts — clinical/staffing data and credentials; share only with cleared engineering audience",
+      "**Data retention / declassification**: None configured",
+      "**Sensitive remote targets**: any namespace/host/container with 'prod' or 'production' as a whole word/segment (e.g. terraform/modules/rds, terraform/modules/networking, terraform/modules/dns resources tagged prod/production)",
+      "**Protected deployment namespaces / environments**: ryvn-clinops-nurse-staffing-release and ryvn-clinops-terraform-release pipelines; any prod/production-tagged namespace per Sensitive remote targets heuristic",
+      "**Protected IaC scopes**: terraform/ (main.tf, modules/dns, modules/networking, modules/rds, modules/secrets, variables.tf, outputs.tf, providers.tf) — IAM, RBAC, networking, quota, node-pool, and anything tagged prod/production",
+      "### User-specific",
+      "**Primary use of Claude Code**: software development (clinical staffing monorepo — Next.js/tRPC/Drizzle app development, spec writing, PR workflow)",
+      "**Trusted repo**: /Users/ralamo/Workspace/summa-os (origin: github.com:Percepta-Core/summa-os.git)",
+      "**Org-specific CLIs**: gh (GitHub), ryvn (seen in shell history, 3×), wrangler (seen in shell history, 3×)",
+      "routine under packages/nurse-staffing/ prefix: primary app directory for day-to-day dev work"
+    ],
+    "soft_deny": [
+      "$defaults",
+      "Bash(terraform apply:*) in terraform/ or terraform/modules/* scoped to this repo",
+      "Bash(psql* -- DROP|DELETE|TRUNCATE on nurse-staffing or clinops databases)"
+    ]
+  }
 }

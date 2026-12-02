@@ -14,6 +14,8 @@ You produce a short MP4 that shows one feature, zooms on the action and carries 
 
 You need the tools `startRecording`, `stopRecording`, `exportVideo` and `getFrames`. Both of OpenScreen's MCP servers have them: the one the app serves (*AI settings* → *MCP server*), and `openscreen mcp`, set up below. If you have them, go to step 2. Otherwise set OpenScreen up, once per machine, doing only what is missing.
 
+**Tools load only at session start.** If you registered the server in this session, or the tools are not in your tool list, they will not appear until the user starts a new session. Say this in the first message, write the handover file (below) straight away without asking, and stop. Do not keep working on the recording in this session, and do not look for another way to record.
+
 **The app.** Its executable is the MCP server:
 
 | OS | Executable |
@@ -56,8 +58,8 @@ Write a storyboard and show it to the user in a few lines, then carry on unless 
 ## 3. Set the stage
 
 - Start the app and open it on the starting state of the first beat.
-- Give it one clean window of about 1600×1000. For a web app, open it in an app window without browser chrome: `chrome --app=http://localhost:3000 --window-size=1600,1000 --user-data-dir=<temp folder>`. Its title is the page's `<title>`.
-- Call `listSources` and pick a unique part of the window's title.
+- Give it one clean window. For a web app, prefer a browser window you already control (for example the one your browser tool drives) over launching a new one: launching Chrome with a remote-debugging port is often denied, and a plain `chrome --app=<url> --window-size=1600,1000 --user-data-dir=<temp folder>` window cannot be driven by your browser tool. Its title is the page's `<title>`.
+- Call `listSources` and pick a unique part of the window's title. A window that is behind others, minimized or on another Space is not listed: bring it to the front first (for example `select_page` with `bringToFront`) and call `listSources` again.
 - **Only the app on screen.** No browser toolbar, address bar, local file path, user name, bookmark bar, translation prompt or notification in the recorded window. Recording one window keeps the rest of the desktop out.
 
 ## 4. Record
@@ -68,7 +70,21 @@ Write a storyboard and show it to the user in a few lines, then carry on unless 
 
 **How you drive the app decides the cursor.**
 - **Real mouse** (computer-use, or any tool that moves the actual pointer): OpenScreen records the pointer, draws a clean cursor and already zooms on the clicks (see *Zoom on the action* below). If your mouse tool cannot click in the app's window (some only read browsers, for one), drive it from a script instead.
-- **A script** (Playwright, CDP): the screen pointer never moves, so the take has no cursor and no zoom. In the script, log every action as it runs: `at` is `Date.now()`, `x` and `y` are the action's position as fractions of the window, `click` is true for a click. Hand the log to `setPointerTrack` after `stopRecording`; its description gives the formula from a page's coordinates. A script also gives the cleanest take: same timing on every run, no hesitation.
+- **A script** (Playwright, CDP, a browser tool): the screen pointer never moves, so the take has no cursor and no zoom. In the script, log every action as it runs: `at` is `Date.now()`, `x` and `y` are the action's position as fractions of the window, `click` is true for a click. Hand the log to `setPointerTrack` after `stopRecording`; its description gives the formula from a page's coordinates. A script also gives the cleanest take: same timing on every run, no hesitation.
+
+  Recipe that works with a browser tool that fires real DOM mouse events (hover, click):
+  1. Before `startRecording`, install a logger in the page and read the window metrics for the formula:
+     ```js
+     window.__log = [];
+     const rec = (e, click) => window.__log.push({ at: Date.now(), x: e.clientX, y: e.clientY, click });
+     addEventListener('mousemove', e => rec(e, false), true);
+     addEventListener('mousedown', e => rec(e, true), true);
+     // metrics: outerWidth, outerHeight, innerWidth, innerHeight
+     ```
+  2. After `stopRecording`, read `window.__log`. Convert each point to window fractions: `x = clientX / outerWidth`, `y = (outerHeight - innerHeight + clientY) / outerHeight` (the border is 0 for a normal window). Add one extra first event about a second into the take, mid-screen, so the cursor glides in instead of appearing.
+  3. Keystrokes are not logged. That is fine: type through the tool and only log the pointer.
+  4. The browser's toolbar and tab strip are recorded too: crop them out with `setClipRange` `cropRegion` `{x: 0, y: (outerHeight - innerHeight) / outerHeight, width: 1, height: 1 - that}`, so other tabs never show.
+  5. Browser tools move and click within milliseconds, so a hover or tooltip is on screen for under a second. Hold it with a short pause in the take, and if it is still too brief, slow that span with `addSpeed` (about 0.4×) over the ruler seconds around it.
 
 **A video you already have** needs no recording: `createProject` with its absolute `videoPath` lays it out as a project, and returns a `projectId` and a `checkpointId` as `stopRecording` does. Check it as a take in step 5, its `videoPath` included, then go on from step 6.
 
@@ -112,7 +128,7 @@ Keep the rest as it is: the background, padding, shadow and cursor style are cho
    - Are there black frames, cut-off text or a leftover setup screen?
 4. Fix the project and export again until it holds.
 
-Never commit the video to the repository: it goes into the pull request or the post, not the code.
+Never commit the video to the repository: it goes into the pull request or the post, not the code. Keep exports and scratch files (page snapshots, event logs) in a temp or scratchpad folder; if a tool refuses a path outside the workspace, write them in the repository and delete them before you finish, so nothing untracked is left behind. Check the file size against the limit in step 8 before you hand it over.
 
 ## 8. Attach it to the pull request
 

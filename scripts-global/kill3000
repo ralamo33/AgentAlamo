@@ -1,0 +1,19 @@
+#!/bin/bash
+# This file should be sourced in your .zshrc or .bashrc
+# It defines the kill3000 function.
+
+# Kill whatever is listening on port 3000 (default) — handy for stray dev servers.
+# Usage: kill3000 [port]
+kill3000() {
+  local port="${1:-3000}"
+  local pids
+  pids=$(lsof -ti ":$port" -sTCP:LISTEN)
+
+  if [ -z "$pids" ]; then
+    echo "Nothing listening on :$port"
+    return 0
+  fi
+
+  echo "Killing on :$port -> $(echo $pids | tr '\n' ' ')"
+  kill $pids
+}

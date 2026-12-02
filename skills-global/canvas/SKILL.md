@@ -14,6 +14,10 @@ $ARGUMENTS
 
 If the argument is an existing file path, open that file directly. If it is a description, plan content, or empty, delegate HTML generation to a subagent (see Subagent delegation below).
 
+## Plans for a ticket
+
+When the request names a Linear ticket (a URL or an id like `CLINOPS-123`), fetch it first with the Linear `get_issue` tool and put its `gitBranchName` in the plan as the branch to use, without being asked. Lay the plan out in the same order each time: **Branch**, **Ask** (the ticket text), **Findings** (what you read in the code), **Proposed approach**, **Tests**, **Open questions**. Keep it to what the reader needs to approve.
+
 ## Subagent delegation
 
 When the argument is not a file path, spawn a subagent to generate the HTML artifact. Pass the plan content as context to the subagent using the `canvas-html` skill file at `skills-global/canvas-html/SKILL.md`. The subagent's only job is to produce a layout-audit-safe HTML file from the content you provide. Read the skill file and include its full instructions in the subagent prompt along with the plan content. The subagent will write the HTML to `/tmp/` and return the path.

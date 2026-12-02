@@ -24,6 +24,8 @@ Analyze all code changed on the current branch and improve it by simplifying log
    - **Language conventions** — idiomatic style for the language (e.g., list comprehensions in Python, destructuring in JS/TS, pattern matching in Rust)
    - **Repo pattern reuse** — places where existing utilities, helpers, or abstractions should be used instead of reimplementing
    - **Dead code** — imports, variables, or functions added in the diff that are unused
+   - **Import direction** — if the repo documents layers (`CLAUDE.md`, `AGENTS.md`), a new import where a lower layer (domain, utils, services) reaches into a higher one (components, UI). Present it as a finding; moving code between layers is a large change.
+   - **Duplicated hardcoded values** — a string or number added in the diff that already exists elsewhere in the repo. Reuse the existing constant when one is already exported from an appropriate layer; otherwise present it as a finding rather than creating a new shared file.
 
 5. **Apply or present.** Use judgment based on the size of the change:
 

@@ -34,6 +34,7 @@ Do **not** add a rule — leave the prompt in place — when the command can des
 
 Watch the scanner's suggested rule — it's a heuristic and sometimes wrong:
 - **Compound commands** (heredocs, `for ...; do`, `set -e; ...`) surface with useless heads like `Bash(for *)` or `Bash(set *)`. Don't propose those. Pull out the actual tool the user cares about, or skip it.
+- **Repeated denials of long chained commands** are a behavior problem, not an allowlist problem: the rule `Bash(git *)` or `Bash(pnpm *)` already covers the head, but a command that chains several steps, or whose text merely contains a guarded phrase (a hook that matches `git push` anywhere in the command also fires on a script that only mentions it), gets stopped. The fix is to run one command per call and keep guarded phrases out of scripts. Put that in `CLAUDE.md` instead of widening a rule.
 - **Right the width.** `Bash(tsc *)` is a good generalization; `Bash(git *)` may be too broad if it would sweep in `git push`/`git reset`. Match the granularity already used in the allowlist — read it first to stay consistent (e.g. it allows `git log *`, `git diff *` but not a blanket `git *` in the intended spots).
 
 ## Step 3 — Turn feedback into something durable

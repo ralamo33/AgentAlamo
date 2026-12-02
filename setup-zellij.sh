@@ -51,6 +51,23 @@ if ! echo "$PATH" | tr ':' '\n' | grep -qx "$BIN_DIR"; then
   info 'export PATH="$HOME/.local/bin:$PATH"'
 fi
 
+# ── build and install the zellij-symbols plugin ─────────────────────────────
+header "Installing zellij-symbols plugin"
+PLUGIN_DIR="$REPO_DIR/tools/zellij-symbols"
+PLUGIN_DST="$HOME/.config/zellij/plugins"
+if ! command -v cargo >/dev/null 2>&1; then
+  warn "cargo not found — skipping zellij-symbols build"
+elif ! rustup target list --installed 2>/dev/null | grep -qx wasm32-wasip1; then
+  warn "wasm32-wasip1 target missing — run: rustup target add wasm32-wasip1"
+elif (cd "$PLUGIN_DIR" && cargo build --release --quiet); then
+  mkdir -p "$PLUGIN_DST"
+  cp "$PLUGIN_DIR/target/wasm32-wasip1/release/zellij-symbols.wasm" "$PLUGIN_DST/"
+  ok "zellij-symbols.wasm  →  $PLUGIN_DST"
+  info "Add the keybinding from $REPO_DIR/config/zellij/symbols-keybinding.kdl to ~/.config/zellij/config.kdl"
+else
+  err "zellij-symbols build failed"
+fi
+
 # ── merge hooks into settings.json ──────────────────────────────────────────
 header "Adding hooks to $SETTINGS"
 

@@ -63,6 +63,11 @@ Read the diff for real defects. Language-independent things that keep breaking:
 
 Then check the diff against the conventions you found in Phase 2, and against what the neighboring files already do. A pattern reimplemented by hand when the repo already has a helper for it is worth flagging even though no tool complains.
 
+Two checks no linter does for you:
+
+- **Import direction.** If the repo documents layers (`CLAUDE.md`, `AGENTS.md`), check every new import in the diff points the allowed way. A lower layer (domain, utils, services) importing from a higher one (components, UI, pages) is a finding, even when it works today because the imported file happens to be plain constants.
+- **Duplicated hardcoded values.** A string or number the diff introduces (an email address, a URL, a message, a limit) that already appears elsewhere in the repo. Search for it. Flag it, and say whether a shared constant is worth it or the duplication is fine at this size.
+
 Report each of these as a numbered finding with `file:line`. Don't fix them — including the obvious-looking ones. If the fix is genuinely one line and unambiguous, say exactly what it is so the user can accept it with a single reply. Finding nothing is a legitimate outcome; say so rather than manufacturing filler.
 
 ## Phase 4: Run the tooling and fix what fails
